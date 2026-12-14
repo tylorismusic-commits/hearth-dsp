@@ -30,11 +30,11 @@ enum class Model : int {
 // is a trim around this calibrated level and does not change the dynamics.
 inline constexpr float kModelTrimDb[static_cast<std::size_t>(
     Model::Count)] = {
-    12.0f, // Blue76: reference, matching the NC76 at noon
+    11.2f, // Blue76: reference, matching the NC76 at noon
     12.0f, // Black76
     4.5f,  // Opto2A
-    4.5f,  // Opto3A
-    5.5f,  // Xpress
+    7.9f,  // Opto3A
+    8.5f,  // Xpress
     4.0f,  // Vca
     0.0f,  // Clean
     0.0f,  // Molot

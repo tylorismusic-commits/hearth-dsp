@@ -76,7 +76,9 @@ public:
 
   void setControls(const Controls& c) noexcept {
     controls_ = c;
-    const double pr = clampf(c.threshold, 0.0f, 1.0f);
+    const double pr = variant_ == Variant::LA3A
+                          ? la3aPeakReduction(clampf(c.threshold, 0.0f, 1.0f))
+                          : clampf(c.threshold, 0.0f, 1.0f);
 
     // Mapping of peak reduction to the threshold curve, as in the reference.
     constA_ = (pr * 1.03 - 0.03) * -49.0;
@@ -91,6 +93,16 @@ public:
     logRatioBase_ = std::log10(ratioBase_);
 
     gainScale_ = pr * pr * 14.0 + 1.0;
+    if (variant_ == Variant::LA3A) {
+      // Release time grows with the amount of reduction, like the optical
+      // cell in the reference: quick recovery after light gain reduction,
+      // progressively slower after heavy reduction.
+      double f = std::min(std::max(gainScale_ / 8.0, 0.25), 1.2);
+      f += std::max(gainScale_ - 9.0, 0.0) * 0.4;
+      f = std::min(f, 3.5);
+      lpf2ReleaseK_ = settleK(900.0 * 0.65 * f, sr_);
+      lpf4ReleaseK_ = settleK(70.0 * 0.65 * f, sr_);
+    }
     makeupSmooth_.setTarget(
         dbToGain(20.0f * (clampf(c.makeup, 0.0f, 1.0f) - 0.5f)));
     outputSmooth_.setTarget(c.output > 0.5f ? dbToGain(6.0f) : 1.0f);
@@ -161,8 +173,11 @@ public:
     const double v3 =
         std::pow(10.0, (v2 / logRatioBase_ + thresholdDb_) / 20.0);
     const double v4 = thresholdLin_ / v3 * levelDirectLevel_;
+    const double exponent =
+        variant_ == Variant::LA3A ? (isLimit_ ? 1.72 : 1.40)
+                                  : (isLimit_ ? 0.94 : 0.79);
     const double v5 =
-        std::pow(constD_ / (constD_ + v4), isLimit_ ? 0.94 : 0.79);
+        std::pow(constD_ / (constD_ + v4), exponent);
 
     const double gain = envelope(v5);
     const double deltaGain =
@@ -202,18 +217,52 @@ public:
 private:
   static constexpr double kTiny = 1.0e-10;
 
-  // Asymmetric valve-ish transfer used on both sides of the gain cell.
+  // LA-3A peak-reduction travel: the reference stays clean through the first
+  // quarter of the knob, then ramps in and tops out around 25 dB of reduction.
+  static double la3aPeakReduction(double v) noexcept {
+    static constexpr double kX[] = {0.0, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50,
+                                    0.55, 0.60, 0.70, 0.80, 0.90, 1.00};
+    static constexpr double kY[] = {0.01, 0.02, 0.06, 0.17, 0.27, 0.38, 0.47,
+                                    0.55, 0.61, 0.74, 0.81, 0.90, 0.95};
+    constexpr int n = static_cast<int>(sizeof(kX) / sizeof(kX[0]));
+    for (int i = 1; i < n; ++i) {
+      if (v <= kX[i]) {
+        const double t = (v - kX[i - 1]) / (kX[i] - kX[i - 1]);
+        return kY[i - 1] + t * (kY[i] - kY[i - 1]);
+      }
+    }
+    return kY[n - 1];
+  }
+
+  // Asymmetric valve-ish transfer used on both sides of the gain cell.  The
+  // 2A stays 2nd-harmonic dominant like the UAD tube reference.
   static double saturate(double x) noexcept {
-    return x >= 0.0 ? x / (std::pow(x * 0.05, 1.3) + 1.0)
-                    : x / (1.0 - x * 0.005);
+    return x >= 0.0 ? x / (std::pow(x * 0.012, 1.3) + 1.0)
+                    : x / (1.0 - x * 0.015);
+  }
+
+  // The 3A reference puts its colour in the 3rd harmonic with only a faint
+  // 2nd: a nearly symmetric soft compressor driven less as the cell closes.
+  static double saturate3A(double x, double c) noexcept {
+    const double a = std::abs(x);
+    const double cc = x >= 0.0 ? c : c * 0.9;
+    return x / (1.0 + cc * std::pow(a, 1.3));
   }
 
   float saturateStage(double x, double gain, double deltaGain, float makeup,
                       float outputGain) const noexcept {
-    const double satIn = saturate(x);
+    // The 3A colour eases off as the cell closes, so heavy peak reduction
+    // gets quieter and cleaner like the reference instead of dirtier.
+    const double c3 = 0.0276 / std::sqrt(gainScale_);
+    const auto satFn = [this, c3](double v) {
+      return variant_ == Variant::LA3A ? saturate3A(v, c3) : saturate(v);
+    };
+    const double satIn = satFn(x);
     const double deltaIn = satIn - x;
-    const double y = x * gain * gainScale_;
-    const double satOut = saturate(y);
+    const double y = variant_ == Variant::LA3A
+                         ? x * gain * std::sqrt(gainScale_)
+                         : x * gain * gainScale_;
+    const double satOut = satFn(y);
     const double deltaOut = satOut - y;
     return static_cast<float>(((deltaOut * 0.5 + deltaIn * 0.5) * deltaGain +
                                x) *
@@ -243,7 +292,7 @@ private:
     double shape = (stage3_ - 0.5) * 2.0;
     double maxGain = target * 12.0;
     if (variant_ == Variant::LA3A) {
-      shape /= 5.5;
+      shape *= 1.0;
       maxGain = target * 6.0;
       dynAttack_ = 0.9;  // the faster cell restarts from a higher point
     }

@@ -61,6 +61,11 @@ public:
     const float t = -40.0f + 40.0f * thr;
     const float inputDb = -18.0f + 0.45f * (t + 20.0f);
     cc.input = std::pow(std::clamp((inputDb + 80.0f) / 103.0f, 0.0f, 1.0f), 2.0f);
+    // The Blue revision has the measured Rev A input taper; solve its
+    // inverse so the rack's Threshold still maps to the same input drive.
+    if (c.model == 0) {
+      cc.input = comp::FetLimiter::blueInputForDb(inputDb);
+    }
     cc.threshold = std::clamp((-t - 8.0f) / 32.0f, 0.0f, 1.0f);
     cc.ratio = std::clamp(c.ratio * 8.0f, 0.0f, 8.0f);
     cc.attack = c.attack;

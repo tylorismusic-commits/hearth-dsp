@@ -43,14 +43,36 @@ class FetLimiter {
 public:
   enum class Variant { Blue, Black };
 
+  // Invert the measured Rev A input taper: find the knob position that gives
+  // a requested small-signal gain in dB relative to the neutral 0.6 point.
+  static float blueInputForDb(float db) noexcept {
+    static constexpr float kPos[] = {0.0f, 0.1f, 0.2f, 0.3f, 0.4f,
+                                     0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f};
+    static constexpr float kDb[] = {-33.33f, -30.27f, -25.06f, -17.31f,
+                                    -12.17f, -4.77f,  0.0f,   2.57f,
+                                    7.37f,   8.55f,   8.62f};
+    constexpr int n = static_cast<int>(sizeof(kPos) / sizeof(kPos[0]));
+    if (db <= kDb[0]) return kPos[0];
+    for (int i = 1; i < n; ++i) {
+      if (db <= kDb[i]) {
+        const float t = (db - kDb[i - 1]) / (kDb[i] - kDb[i - 1]);
+        return kPos[i - 1] + t * (kPos[i] - kPos[i - 1]);
+      }
+    }
+    return kPos[n - 1];
+  }
+
   void prepare(float sampleRate, Variant variant) noexcept {
     sr_ = sampleRate;
     variant_ = variant;
     const bool blue = variant == Variant::Blue;
-    inputBias_ = blue ? 0.26f : 0.16f;
+    // The Blackface reference is dominated by odd-order (3rd) FET colour;
+    // keep only a trace of input-transformer bias so H2 stays ~25 dB under H3
+    // instead of competing with it.
+    inputBias_ = blue ? 0.20f : 0.03f;
     fetBias_ = 0.0f;
-    baseDrive_ = blue ? 1.30f : 1.10f;
-    inputDriveScale_ = blue ? 1.60f : 1.00f;
+    baseDrive_ = blue ? 1.00f : 1.10f;
+    inputDriveScale_ = blue ? 0.80f : 1.00f;
     // Keep the full range: the references are open at the top, and a low
     // output low-pass removes exactly the room and air a drum bus needs.
     const float outLpHz = blue ? 20000.0f : 18000.0f;
@@ -84,10 +106,16 @@ public:
     controls_ = c;
     const float input = clampf(c.input, 0.0f, 1.0f);
     // Input 0 is silence, as on the hardware: the knob is an input
-    // attenuator, so you bring the signal in with it.
-    const float inputDb = -80.0f + 103.0f * std::sqrt(input);
+    // attenuator, so you bring the signal in with it.  The Blue revision's
+    // taper follows the measured Rev A input stage (neutral at 0.6).
+    const float inputDb = variant_ == Variant::Blue ? blueInputDb(input)
+                               : (-80.0f + 103.0f * std::sqrt(input));
     inputSmooth_.setTarget(dbToGain(inputDb));
-    driveSmooth_.setTarget(baseDrive_ + inputDriveScale_ * input);
+    // Rev A colour stops growing past the upper-middle of the Input knob,
+    // matching the reference's flat harmonic plateau.
+    const float driveInput =
+        variant_ == Variant::Blue ? std::min(input, 0.50f) : input;
+    driveSmooth_.setTarget(baseDrive_ + inputDriveScale_ * driveInput);
 
     const int ratioStep = ratioStepFrom(c.ratio);
     ratio_ = ratioFromStep(ratioStep);
@@ -103,8 +131,12 @@ public:
         1.0f + std::round(clampf(c.attack, 0.0f, 1.0f) * 6.0f);
     const float releaseStep =
         1.0f + std::round(clampf(c.release, 0.0f, 1.0f) * 6.0f);
-    attackMs_ = 0.04f * std::pow(40.0f, (attackStep - 1.0f) / 6.0f);
-    releaseMs_ = 50.0f * std::pow(22.0f, (releaseStep - 1.0f) / 6.0f);
+    // Knob positions run 1..7 with 7 the fastest, as on the hardware and
+    // the reference plug-in: 1.6 ms down to 40 us attack, 1.1 s down to
+    // 50 ms release.
+    attackMs_ = 1.6f * std::pow(0.025f, (attackStep - 1.0f) / 6.0f);
+    releaseMs_ = 1100.0f * std::pow(50.0f / 1100.0f,
+                                    (releaseStep - 1.0f) / 6.0f);
     if (allButtons_) {
       // All In is a faster, angrier setting on the hardware: the release is
       // roughly a tenth of the panel value and the attack tightens.
@@ -165,18 +197,23 @@ public:
     // latching the gain to zero.
     const float slope =
         (1.0f - 1.0f / std::max(ratio_, 1.0f)) *
-        (allButtons_ ? 1.35f : 1.0f);
+        (allButtons_ ? 0.98f : 1.0f);
     const float grDb = std::max(overDb_ * slope, 0.0f);
     const float gain = dbToGain(-grDb);
 
     // The FET attenuator distorts more as it works harder.
-    const float grNorm = clampf(grDb / 20.0f, 0.0f, 1.5f);
+    const float grNorm = clampf(grDb / 20.0f, 0.0f,
+                                variant_ == Variant::Blue ? 0.45f : 1.5f);
     // Higher ratios drive the FET stage harder, so the buttons change
     // character as well as amount, as on the hardware.
     const float allDrive = variant_ == Variant::Blue ? 1.5f : 0.7f;
-    const float ratioDrive = 0.22f * static_cast<float>(ratioStep_);
+    const float ratioDrive =
+        (variant_ == Variant::Blue ? 0.12f : 0.22f) *
+        static_cast<float>(ratioStep_);
     const float fetDrive =
-        2.2f + 3.2f * grNorm + ratioDrive + (allButtons_ ? allDrive : 0.0f);
+        (variant_ == Variant::Blue ? 2.0f + 2.2f * grNorm
+                                   : 2.2f + 3.2f * grNorm) +
+        ratioDrive + (allButtons_ ? allDrive : 0.0f);
 
     const float makeup = makeupSmooth_.next();
     const float output = outputSmooth_.next();
@@ -202,6 +239,25 @@ public:
   }
 
 private:
+  // Measured Rev A input-gain taper, expressed in dB relative to its
+  // neutral 0.6 position.  The front panel's attenuation scale is
+  // non-linear, so a sqrt law did not put the knee where the reference does.
+  static float blueInputDb(float v) noexcept {
+    static constexpr float kPos[] = {0.0f, 0.1f, 0.2f, 0.3f, 0.4f,
+                                     0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f};
+    static constexpr float kDb[] = {-33.33f, -30.27f, -25.06f, -17.31f,
+                                    -12.17f, -4.77f,  0.0f,   2.57f,
+                                    7.37f,   8.55f,   8.62f};
+    constexpr int n = static_cast<int>(sizeof(kPos) / sizeof(kPos[0]));
+    for (int i = 1; i < n; ++i) {
+      if (v <= kPos[i]) {
+        const float t = (v - kPos[i - 1]) / (kPos[i] - kPos[i - 1]);
+        return kDb[i - 1] + t * (kDb[i] - kDb[i - 1]);
+      }
+    }
+    return kDb[n - 1];
+  }
+
   // Input transformer, then FET attenuator, then output transformer.
   float processChannel(float x, int ch, float fetDrive, float inputDrive) noexcept {
     const float y1 = inShaper_[ch].process(x, inputDrive, inputBias_);
