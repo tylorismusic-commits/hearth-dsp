@@ -38,6 +38,11 @@ Suite Rack EQ, compressor, colour, gate, transient, clip and de-esser stages.
 | `hdsp/modules/eq510.hpp` | `Eq510`, `Eq510Controls` — fixed-band 510-style EQ |
 | `hdsp/modules/comp.hpp` | `Comp`, `CompControls` — 76 Blue, 76 Black, 2A, 3A and VCA |
 | `hdsp/modules/comp/` | FET, optical and VCA model implementations |
+| `hdsp/modules/comp/extra.hpp` | Nine Comp Suite EXTRA models (see below) |
+| `hdsp/modules/comp/vari_mu.hpp` | `VariMuDetector` two-stage program-dependent detector and vari-mu gain law |
+| `hdsp/modules/comp/transformer.hpp` | `TransformerStage` iron band-shaping plus asymmetric core saturation |
+| `hdsp/modules/comp/diode_bridge.hpp` | `DiodeBridgeCell` bias-controlled bridge attenuation/diode conduction |
+| `hdsp/modules/comp/rms_vca.hpp` | `RmsDetector`, `PeakFollower` for feed-forward VCA models |
 | `hdsp/modules/colour.hpp` | `Colour`, `ColourControls` — Valve, Console, Bus, Tape, Transformer |
 | `hdsp/modules/crush.hpp` | `Crush`, `CrushControls` — bitcrusher |
 | `hdsp/modules/image.hpp` | `Image`, `ImageControls` — width, mono-maker, balance, M/S |

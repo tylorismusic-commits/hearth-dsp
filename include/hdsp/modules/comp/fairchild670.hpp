@@ -1,0 +1,121 @@
+// hearth-dsp shared module — fairchild670.hpp
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// "670" — stereo variable-mu tube limiter in the Fairchild 670 family.
+//
+// Circuit notes (the parts that shape the sound):
+//   * A pair of remote-cutoff tubes works push-pull as the gain element; their
+//     shared cathode current is controlled by a bridge rectifier fed from the
+//     side-chain amplifier, so gain falls as the control voltage rises.
+//   * The six-position time-constant switch changes both attack and release
+//     together, from a fast position (sub-millisecond attack, a few hundred
+//     milliseconds recovery) to a slow position (several milliseconds and
+//     twenty seconds or more).
+//   * The two channels can be independent (dual mono) or linked so both
+//     follow the louder channel; the link control crossfades between them.
+//   * Input and interstage transformers set the low and high corners and add
+//     a little core colour.  The push-pull output cancels most even-order
+//     distortion, so the bias here is small and odd-order colour dominates.
+#include <algorithm>
+#include <cmath>
+
+#include "common.hpp"
+#include "transformer.hpp"
+#include "vari_mu.hpp"
+
+namespace hdsp::modules::comp {
+
+struct Fairchild670Controls {
+  float input = 0.5f;      // 0..1 -> -12..+12 dB into the side-chain and tubes
+  float threshold = 0.5f;  // 0..1 -> -24..0 dBFS
+  float timeConst = 2.0f;  // 0..5, six-position switch
+  float link = 1.0f;       // 0 dual mono, 1 stereo linked
+  float output = 0.5f;     // 0..1 -> -12..+12 dB trim
+};
+
+class Fairchild670 {
+public:
+  void prepare(float sampleRate) noexcept {
+    sr_ = sampleRate > 0.0f ? sampleRate : 48000.0f;
+    inputSmooth_.setTime(15.0f, sr_);
+    outputSmooth_.setTime(15.0f, sr_);
+    for (int ch = 0; ch < 2; ++ch) {
+      det_[ch].prepare(sr_);
+      stage_[ch].prepare(sr_);
+    }
+    reset();
+    setControls(controls_);
+    inputSmooth_.snap();
+    outputSmooth_.snap();
+  }
+
+  void setControls(const Fairchild670Controls& c) noexcept {
+    controls_ = c;
+    const float in = clampf(c.input, 0.0f, 1.0f);
+    inputSmooth_.setTarget(dbToGain(-12.0f + 24.0f * in));
+    outputSmooth_.setTarget(dbToGain(-12.0f + 24.0f * clampf(c.output, 0.0f, 1.0f)));
+    thresholdDb_ = -24.0f + 24.0f * clampf(c.threshold, 0.0f, 1.0f);
+    link_ = clampf(c.link, 0.0f, 1.0f);
+
+    // Position: attack ms, release ms.  The slowest positions are long enough
+    // to smooth a whole phrase; the fastest let transients through.
+    static constexpr float kAttackMs[6] = {0.2f, 0.2f, 1.0f, 2.0f, 4.0f, 8.0f};
+    static constexpr float kReleaseMs[6] = {300.0f, 800.0f, 2000.0f,
+                                            5000.0f, 10000.0f, 20000.0f};
+    const int tc = std::clamp(static_cast<int>(std::lround(c.timeConst)), 0, 5);
+    for (int ch = 0; ch < 2; ++ch) {
+      det_[ch].set(kAttackMs[tc], kReleaseMs[tc], 0.6f, 2.2f);
+    }
+    const float drive = 1.0f + 0.9f * in;
+    for (int ch = 0; ch < 2; ++ch) {
+      stage_[ch].set(25.0f, 14000.0f, drive, 0.05f);
+    }
+  }
+
+  // Returns gain reduction in dB (>= 0).
+  float process(float& left, float& right,
+                const SidechainFrame& sc = {}) noexcept {
+    const float in = inputSmooth_.next();
+    const float xl = left * in;
+    const float xr = right * in;
+    const float dl = sc.active ? sc.left : xl;
+    const float dr = sc.active ? sc.right : xr;
+    const float lvlL = std::fabs(dl);
+    const float lvlR = std::fabs(dr);
+    const float loud = std::max(lvlL, lvlR);
+
+    const float envL = det_[0].process(link_ * loud + (1.0f - link_) * lvlL);
+    const float envR = det_[1].process(link_ * loud + (1.0f - link_) * lvlR);
+    const float grL = variMuGainReductionDb(gainToDb(std::max(envL, 1.0e-9f)),
+                                            thresholdDb_, 3.0f, 12.0f);
+    const float grR = variMuGainReductionDb(gainToDb(std::max(envR, 1.0e-9f)),
+                                            thresholdDb_, 3.0f, 12.0f);
+
+    // Push-pull output: little bias, so the colour is mostly odd-order.
+    float yl = stage_[0].process(xl * dbToGain(-grL));
+    float yr = stage_[1].process(xr * dbToGain(-grR));
+    const float out = outputSmooth_.next();
+    left = yl * out;
+    right = yr * out;
+    return std::max(grL, grR);
+  }
+
+  void reset() noexcept {
+    for (int ch = 0; ch < 2; ++ch) {
+      det_[ch].reset();
+      stage_[ch].reset();
+    }
+  }
+
+private:
+  float sr_ = 48000.0f;
+  Fairchild670Controls controls_;
+  float thresholdDb_ = -12.0f;
+  float link_ = 1.0f;
+  Smoothed inputSmooth_;
+  Smoothed outputSmooth_;
+  VariMuDetector det_[2];
+  TransformerStage stage_[2];
+};
+
+} // namespace hdsp::modules::comp
