@@ -772,6 +772,65 @@ int main() {
     check(gr > 0.1f, "de-esser reports gain reduction");
   }
 
+
+  // Channel 4 Comp — console channel VCA compressor
+  {
+    Channel4Comp comp;
+    comp.prepare(kSr);
+    Channel4CompControls c;
+    c.ratio = 1.0f;        // infinity:1
+    c.threshold = 0.8f;    // low threshold
+    c.release = 0.3f;
+    c.fastAttack = true;
+    comp.setControls(c);
+    auto x = tone(1000.0f, 0.5f);
+    float gr = 0.0f;
+    for (int i = 0; i < kN; ++i) {
+      comp.process(x[i], x[i]);
+      gr = std::max(gr, comp.lastGrDb());
+    }
+    check(finite(x), "channel 4 comp stays finite");
+    check(gr > 3.0f, "channel 4 comp limits at infinity:1");
+
+    // Bypassed compressor passes the signal untouched.
+    Channel4Comp bypass;
+    bypass.prepare(kSr);
+    c.enabled = false;
+    bypass.setControls(c);
+    float a = 0.3f, b = -0.2f;
+    bypass.process(a, b);
+    check(a == 0.3f && b == -0.2f, "channel 4 comp bypass is exact dry");
+
+    // Soft knee: below threshold there is no reduction.
+    Channel4Comp quiet;
+    quiet.prepare(kSr);
+    Channel4CompControls qc;
+    qc.ratio = 1.0f;
+    qc.threshold = 0.0f;  // +4 dB, signal well below
+    quiet.setControls(qc);
+    auto q = tone(1000.0f, 0.05f);
+    for (int i = 0; i < kN; ++i) quiet.process(q[i], q[i]);
+    check(quiet.lastGrDb() < 0.01f, "channel 4 comp silent below threshold");
+
+    // Auto release (REL) still reduces and recovers.
+    Channel4Comp rel;
+    rel.prepare(kSr);
+    Channel4CompControls rc;
+    rc.ratio = 0.8f;
+    rc.threshold = 0.7f;
+    rc.release = 0.5f;
+    rc.autoRelease = true;
+    rel.setControls(rc);
+    auto r = tone(400.0f, 0.5f);
+    float rgr = 0.0f;
+    for (int i = 0; i < kN; ++i) {
+      rel.process(r[i], r[i]);
+      rgr = std::max(rgr, rel.lastGrDb());
+    }
+    check(finite(r), "channel 4 comp REL stays finite");
+    check(rgr > 1.0f, "channel 4 comp REL reduces gain");
+  }
+
   std::printf("%d failure(s)\n", gFailures);
   return gFailures == 0 ? 0 : 1;
 }

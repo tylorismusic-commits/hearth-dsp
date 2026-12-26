@@ -17,6 +17,7 @@
 #include "datube.hpp"
 #include "fattener.hpp"
 #include "comp.hpp"
+#include "channel4comp.hpp"
 #include "deess.hpp"
 #include "double.hpp"
 #include "ember.hpp"
