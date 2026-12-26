@@ -11,7 +11,7 @@
 //   * Two independent detectors; the Link control fades from dual mono to
 //     stereo-linked (both channels follow the louder one).
 //   * Threshold is fixed after the Input drive, as on the hardware.
-//   * Attack 0.05-5 ms, release 50 ms-2 s, ratio from the shared ladder.
+//   * Attack 20 us-2 ms, release 50 ms-2 s, ratio from the shared ladder.
 #include <algorithm>
 #include <cmath>
 
@@ -22,7 +22,7 @@ namespace hdsp::modules::comp {
 
 struct Urei1178Controls {
   float input = 0.5f;    // 0..1 -> -18..+18 dB drive
-  float attack = 0.5f;   // 0..1 -> 0.05..5 ms (log)
+  float attack = 0.5f;   // 0..1 -> 0.02..2 ms (log)
   float release = 0.5f;  // 0..1 -> 50 ms..2 s (log)
   float ratio = 3.0f;    // shared ladder step, 0..8
   float link = 1.0f;     // 0 dual mono, 1 linked
@@ -50,7 +50,7 @@ public:
     inputSmooth_.setTarget(dbToGain(-18.0f + 36.0f * in));
     outputSmooth_.setTarget(
         dbToGain(-12.0f + 24.0f * clampf(c.output, 0.0f, 1.0f)));
-    attackK_ = timeCoeff(0.05f * std::pow(100.0f, clampf(c.attack, 0.0f, 1.0f)),
+    attackK_ = timeCoeff(0.02f * std::pow(100.0f, clampf(c.attack, 0.0f, 1.0f)),
                          sr_);
     releaseK_ = timeCoeff(50.0f * std::pow(40.0f, clampf(c.release, 0.0f, 1.0f)),
                           sr_);

@@ -7,10 +7,10 @@
 //   * A pair of remote-cutoff tubes works push-pull as the gain element; their
 //     shared cathode current is controlled by a bridge rectifier fed from the
 //     side-chain amplifier, so gain falls as the control voltage rises.
-//   * The six-position time-constant switch changes both attack and release
-//     together, from a fast position (sub-millisecond attack, a few hundred
-//     milliseconds recovery) to a slow position (several milliseconds and
-//     twenty seconds or more).
+//   * The six-position time-constant switch leaves attack fast (~1 ms) and
+//     changes the release, from about 100 ms (positions 1-2) through 0.3 s,
+//     0.9 s and 1.6 s to a slow, two-stage tail on position 6 (about 1 s to
+//     63% recovery and 8 s to full recovery).
 //   * The two channels can be independent (dual mono) or linked so both
 //     follow the louder channel; the link control crossfades between them.
 //   * Input and interstage transformers set the low and high corners and add
@@ -49,26 +49,43 @@ public:
     outputSmooth_.snap();
   }
 
+  // Calibrated against IK Multimedia's T-RackS VC-670 (six-position time
+  // constant, input gain, threshold, output trim), using the same test
+  // signals as tools/ref_tune.py.
   void setControls(const Fairchild670Controls& c) noexcept {
     controls_ = c;
     const float in = clampf(c.input, 0.0f, 1.0f);
-    inputSmooth_.setTarget(dbToGain(-12.0f + 24.0f * in));
-    outputSmooth_.setTarget(dbToGain(-12.0f + 24.0f * clampf(c.output, 0.0f, 1.0f)));
-    thresholdDb_ = -24.0f + 24.0f * clampf(c.threshold, 0.0f, 1.0f);
+    const float th = clampf(c.threshold, 0.0f, 1.0f);
+    // Input gain: -10 dB .. +10 dB, matching the reference's quiet-level gain.
+    inputSmooth_.setTarget(dbToGain(20.0f * in - 10.0f));
+    // Output trim: -15 dB .. +15 dB.
+    outputSmooth_.setTarget(dbToGain(30.0f * (clampf(c.output, 0.0f, 1.0f) - 0.5f)));
+    // Threshold follows the reference: higher Threshold knob = lower
+    // threshold (more compression), and higher Input feeds the side-chain.
+    thresholdDb_ = 2.95f - 5.0f * in - 23.5f * th;
+    // Static slope rises gently with the Threshold setting (about 3.6:1 at
+    // 0.3 up to 5.9:1 at 0.7), with a 6 dB soft knee.
+    const float slope = std::clamp(0.64f + 0.28f * th, 0.55f, 0.86f);
+    ratio_ = 1.0f / (1.0f - slope);
     link_ = clampf(c.link, 0.0f, 1.0f);
 
-    // Position: attack ms, release ms.  The slowest positions are long enough
-    // to smooth a whole phrase; the fastest let transients through.
-    static constexpr float kAttackMs[6] = {0.2f, 0.2f, 1.0f, 2.0f, 4.0f, 8.0f};
-    static constexpr float kReleaseMs[6] = {300.0f, 800.0f, 2000.0f,
-                                            5000.0f, 10000.0f, 20000.0f};
+    // Six-position time-constant switch.  Attack is fast in every position;
+    // release runs from ~100 ms (positions 1-2) through ~0.3 s, ~0.9 s and
+    // ~1.6 s to position 6's slow tail (about 1 s to 63%, 8 s to full).
+    static constexpr float kAttackMs[6] = {0.3f, 0.3f, 0.3f, 0.3f, 0.3f, 0.3f};
+    static constexpr float kFastMs[6] = {50.0f, 50.0f, 200.0f, 800.0f,
+                                         1500.0f, 150.0f};
+    static constexpr float kTail[6] = {3.0f, 3.0f, 2.0f, 1.125f, 1.15f, 23.0f};
+    static constexpr float kWeight[6] = {0.5f, 0.5f, 0.35f, 0.5f, 0.5f, 0.55f};
     const int tc = std::clamp(static_cast<int>(std::lround(c.timeConst)), 0, 5);
     for (int ch = 0; ch < 2; ++ch) {
-      det_[ch].set(kAttackMs[tc], kReleaseMs[tc], 0.6f, 2.2f);
+      det_[ch].set(kAttackMs[tc], kFastMs[tc], kWeight[tc], kTail[tc]);
     }
-    const float drive = 1.0f + 0.9f * in;
+    // The reference is very clean (H2 below -55 dB, H3 below -65 dB at
+    // working gain reduction), so the iron colour stays subtle.
+    const float drive = 0.10f + 0.06f * in;
     for (int ch = 0; ch < 2; ++ch) {
-      stage_[ch].set(25.0f, 14000.0f, drive, 0.05f);
+      stage_[ch].set(25.0f, 14000.0f, drive, 0.045f);
     }
   }
 
@@ -86,10 +103,10 @@ public:
 
     const float envL = det_[0].process(link_ * loud + (1.0f - link_) * lvlL);
     const float envR = det_[1].process(link_ * loud + (1.0f - link_) * lvlR);
-    const float grL = variMuGainReductionDb(gainToDb(std::max(envL, 1.0e-9f)),
-                                            thresholdDb_, 3.0f, 12.0f);
-    const float grR = variMuGainReductionDb(gainToDb(std::max(envR, 1.0e-9f)),
-                                            thresholdDb_, 3.0f, 12.0f);
+    const float grL = gainReductionDb(gainToDb(std::max(envL, 1.0e-9f)),
+                                      thresholdDb_, ratio_, 6.0f);
+    const float grR = gainReductionDb(gainToDb(std::max(envR, 1.0e-9f)),
+                                      thresholdDb_, ratio_, 6.0f);
 
     // Push-pull output: little bias, so the colour is mostly odd-order.
     float yl = stage_[0].process(xl * dbToGain(-grL));
@@ -110,7 +127,8 @@ public:
 private:
   float sr_ = 48000.0f;
   Fairchild670Controls controls_;
-  float thresholdDb_ = -12.0f;
+  float thresholdDb_ = -17.0f;
+  float ratio_ = 4.5f;
   float link_ = 1.0f;
   Smoothed inputSmooth_;
   Smoothed outputSmooth_;

@@ -52,22 +52,29 @@ public:
     makeupSmooth_.snap();
   }
 
+  // Ballpark-tuned against the compressor section of IK Multimedia's British
+  // Channel (a 2254-style dynamics section): threshold maps the reference's
+  // +10..-20 dB scale onto roughly +0.5..-29.5 dBFS, the effective static
+  // ratio is gentler than the shared ladder suggests (about 2:1 at the 4:1
+  // position and 2.9:1 at 8:1, as measured), attack runs 1-100 ms (the
+  // reference's normal attack is around 60 ms, its Fast switch around 1 ms),
+  // and release is calibrated to the measured 63%-recovery times.
   void setControls(const Neve2254Controls& c) noexcept {
     controls_ = c;
-    thresholdDb_ = -40.0f + 34.0f * clampf(c.threshold, 0.0f, 1.0f);
+    thresholdDb_ = 3.3f - 30.0f * clampf(c.threshold, 0.0f, 1.0f);
     ratio_ = ratioFromStep(ratioStepFrom(c.ratio));
-    attackK_ = timeCoeff(0.1f * std::pow(200.0f, clampf(c.attack, 0.0f, 1.0f)),
+    attackK_ = timeCoeff(1.0f * std::pow(100.0f, clampf(c.attack, 0.0f, 1.0f)),
                          sr_);
-    releaseK_ = timeCoeff(50.0f * std::pow(60.0f, clampf(c.release, 0.0f, 1.0f)),
+    releaseK_ = timeCoeff(15.0f * std::pow(18.0f, clampf(c.release, 0.0f, 1.0f)),
                           sr_);
     makeupSmooth_.setTarget(
         dbToGain(24.0f * (clampf(c.makeup, 0.0f, 1.0f) - 0.5f)));
     hpfHz_ = 20.0f * std::pow(20.0f, clampf(c.sidechainHpf, 0.0f, 1.0f));
     for (int ch = 0; ch < 2; ++ch) {
       scHp_[ch].highPass(hpfHz_, 0.707f, sr_);
-      // Marinair-style iron: low end held down to 30 Hz, top a little rolled
-      // at 16 kHz, with a modest amount of core colour.
-      stage_[ch].set(30.0f, 16000.0f, 1.05f, 0.035f);
+      // The reference's dynamics are very clean (H3 near -70 dB, almost no
+      // second harmonic), so the iron and diode colour stay subtle.
+      stage_[ch].set(30.0f, 16000.0f, 0.2f, 0.0008f);
     }
     limiter_ = c.limiter;
   }
@@ -86,21 +93,21 @@ public:
     const float k = level > env_ ? attackK_ : releaseK_;
     env_ += (level - env_) * (1.0f - k);
 
-    // Feedback loop: the static curve the loop settles on is ratio:1.  Solve
-    // the fixed point directly so the diode cell is driven with the actual
-    // attenuation rather than a feed-forward estimate.
-    const float over = std::max(gainToDb(std::max(env_, 1.0e-9f)) - thresholdDb_,
-                                0.0f);
-    const float slope = 1.0f - 1.0f / std::max(ratio_, 1.0f);
-    float grDb = slope * over / std::max(1.0f + slope, 0.001f);
-    // Smooth knee around the threshold so the feedback loop does not chatter
-    // as the signal crosses it.
-    const float knee = 3.0f;
+    // The detector reads the output (feedback), so the loop is solved at
+    // its fixed point here.  Effective static slope from the measured
+    // reference curve: ~0.42 at 2:1, ~0.50 at 4:1, ~0.66 at 8:1, capped at
+    // 0.8.  A small 3 dB knee rounds the threshold.
     const float envDb = gainToDb(std::max(env_, 1.0e-9f));
+    const float eff = std::min(0.34f + 0.04f * ratio_, 0.80f);
+    // Feedback loop: a forward slope s settles at s/(1+s), so the forward
+    // slope is raised to eff/(1-eff) to land on the measured curve.
+    const float forward = eff / (1.0f - eff);
     const float overKnee = envDb - thresholdDb_;
+    float grDb = forward * std::max(overKnee, 0.0f);
+    const float knee = 3.0f;
     if (overKnee <= 0.5f * knee && overKnee > -0.5f * knee) {
       const float t = overKnee + 0.5f * knee;
-      grDb = slope * (t * t / (2.0f * knee)) / (1.0f + slope);
+      grDb = eff * (t * t / (2.0f * knee));
     }
     grDb = std::min(grDb, 36.0f);
 
@@ -108,7 +115,7 @@ public:
     const float control = DiodeBridgeCell::controlFor(grDb, 24.0f);
     // A bridge under bias conducts more: heavier reduction adds diode
     // saturation on top of the gain change.
-    const float drive = 1.15f + 0.05f * grDb;
+    const float drive = 0.08f + 0.008f * grDb;
     float yl = bridge_[0].process(0, left, control, 24.0f, drive);
     float yr = bridge_[1].process(1, right, control, 24.0f, drive);
     float limDb = 0.0f;

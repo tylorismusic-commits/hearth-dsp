@@ -51,10 +51,14 @@ public:
     inputSmooth_.setTarget(dbToGain(-18.0f + 36.0f * in));
     outputSmooth_.setTarget(
         dbToGain(-12.0f + 24.0f * clampf(c.output, 0.0f, 1.0f)));
-    const float releaseMs =
-        250.0f * std::pow(16.0f, clampf(c.release, 0.0f, 1.0f));
-    // Slow attack, two-stage recovery (fast initial drop, then a long tail).
-    detector_.set(20.0f, releaseMs, 0.45f, 3.0f);
+    // Gates documentation: about 3.3:1, attack 25 ms (Double) to 75 ms
+    // (Single), recovery from 0.4 s to 11 s for 63% (with a long tail: the
+    // stock unit gives 63% in 7 s and 90% in 28 s).  The faster recovery
+    // settings are paired with the faster attack here.
+    const float rel = clampf(c.release, 0.0f, 1.0f);
+    const float releaseMs = 400.0f * std::pow(27.5f, rel);
+    const float attackMs = 25.0f + 50.0f * rel;
+    detector_.set(attackMs, releaseMs, 0.45f, 2.8f);
     const float drive = 0.9f + 1.1f * in;
     for (int ch = 0; ch < 2; ++ch) {
       stage_[ch].set(30.0f, 14000.0f, drive, 0.06f);
@@ -89,8 +93,8 @@ public:
 
 private:
   static constexpr float kThresholdDb = -14.0f;
-  static constexpr float kRatio = 2.5f;
-  static constexpr float kKneeDb = 12.0f;
+  static constexpr float kRatio = 3.3f;
+  static constexpr float kKneeDb = 10.0f;
 
   float sr_ = 48000.0f;
   StaLevelControls controls_;

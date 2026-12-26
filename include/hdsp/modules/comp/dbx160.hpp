@@ -8,10 +8,12 @@
 // computer, and a clean VCA applies the result.  There is no input drive
 // stage; the threshold and Compression controls set the whole character.
 //   * Compression runs from 1:1 to 20:1 on a log scale across the knob.
-//   * The knee control is the OverEasy amount: 0 dB is a hard-knee 160,
-//     up to 12 dB of soft knee is the later OverEasy behaviour.
-//   * The RMS detector has a fixed fast attack and slower release, which is
-//     what lets it ride programme level without chasing every peak.
+//   * The knee control is an optional OverEasy amount: the default centre
+//     position is the hard knee of the 160 (and of the RF-16VU reference it
+//     was calibrated against); turning it up adds up to 6 dB of soft knee.
+//   * The RMS detector has a fixed fast attack and a short release, tuned
+//     so a step recovers 63% of its gain reduction in about 100 ms like the
+//     reference.
 #include <algorithm>
 #include <cmath>
 
@@ -35,7 +37,7 @@ public:
     outputSmooth_.setTime(15.0f, sr_);
     for (int ch = 0; ch < 2; ++ch) {
       rms_[ch].prepare(sr_);
-      rms_[ch].setTimes(1.0f, 120.0f);
+      rms_[ch].setTimes(2.0f, 33.0f);
       stage_[ch].prepare(sr_);
     }
     reset();
@@ -43,16 +45,28 @@ public:
     outputSmooth_.snap();
   }
 
+  // Calibrated against Riverflux Audio's RF-16VU: threshold spans 0.01-3 V
+  // RMS in the reference, which maps to about -55..-6 dBFS in the gain
+  // computer; the compression law is the reference's 1:1 .. 30:1 curve and
+  // the knee is hard at the centre of the knob.
   void setControls(const Dbx160Controls& c) noexcept {
     controls_ = c;
-    thresholdDb_ = -40.0f + 40.0f * clampf(c.threshold, 0.0f, 1.0f);
-    ratio_ = std::pow(20.0f, clampf(c.compression, 0.0f, 1.0f));
-    kneeDb_ = 12.0f * clampf(c.knee, 0.0f, 1.0f);
+    thresholdDb_ = -52.6f + 49.5f * clampf(c.threshold, 0.0f, 1.0f);
+    static constexpr float kRatios[9] = {1.0f, 1.7f, 2.2f, 2.9f, 3.9f,
+                                         5.1f, 6.8f, 11.0f, 30.0f};
+    const float comp = clampf(c.compression, 0.0f, 1.0f) * 8.0f;
+    const int i0 = std::min(static_cast<int>(comp), 7);
+    const float f = comp - static_cast<float>(i0);
+    ratio_ = kRatios[i0] + (kRatios[i0 + 1] - kRatios[i0]) * f;
+    // Centre = hard knee (the reference has none); clockwise adds up to 6 dB
+    // of OverEasy soft knee.
+    kneeDb_ = 12.0f * std::max(clampf(c.knee, 0.0f, 1.0f) - 0.5f, 0.0f);
     outputSmooth_.setTarget(
         dbToGain(-15.0f + 30.0f * clampf(c.output, 0.0f, 1.0f)));
-    // Very gentle output-stage colour: the VCA itself is clean.
+    // Very gentle output-stage colour: the reference measures H3 near -66 dB
+    // and H2 around -80 dB at working gain reduction, so the VCA stays clean.
     for (int ch = 0; ch < 2; ++ch) {
-      stage_[ch].set(5.0f, 20000.0f, 0.9f, 0.01f);
+      stage_[ch].set(5.0f, 20000.0f, 1.0f, 0.0035f);
     }
   }
 
@@ -83,9 +97,9 @@ public:
 private:
   float sr_ = 48000.0f;
   Dbx160Controls controls_;
-  float thresholdDb_ = -20.0f;
-  float ratio_ = 4.0f;
-  float kneeDb_ = 6.0f;
+  float thresholdDb_ = -30.5f;
+  float ratio_ = 3.9f;
+  float kneeDb_ = 0.0f;
   Smoothed outputSmooth_;
   RmsDetector rms_[2];
   TransformerStage stage_[2];

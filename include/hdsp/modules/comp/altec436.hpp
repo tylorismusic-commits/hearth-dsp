@@ -53,14 +53,13 @@ public:
     inputSmooth_.setTarget(dbToGain(-18.0f + 36.0f * in));
     outputSmooth_.setTarget(
         dbToGain(-12.0f + 24.0f * clampf(c.output, 0.0f, 1.0f)));
-    ratio_ = c.limit ? 12.0f : 3.0f;
-    kneeDb_ = c.limit ? 4.0f : 10.0f;
+    // Altec 436C data: 2:1 at the low-threshold setting rising to 4:1 at
+    // the high one, fixed 50 ms attack, release 0.3-1.3 s for 63% recovery.
+    ratio_ = c.limit ? 4.0f : 2.0f;
+    kneeDb_ = c.limit ? 5.0f : 8.0f;
     const float releaseMs =
-        150.0f * std::pow(20.0f, clampf(c.release, 0.0f, 1.0f));
-    // Attack moves from about 16 ms down to about 4 ms as drive rises: the
-    // harder the tube is driven, the quicker its operating point moves.
-    const float attackMs = 16.0f - 12.0f * in;
-    detector_.set(attackMs, releaseMs, 0.5f, 2.6f);
+        300.0f * std::pow(4.333f, clampf(c.release, 0.0f, 1.0f));
+    detector_.set(50.0f, releaseMs, 0.5f, 2.0f);
     // Heavier core bias than the other vari-mu models: the 436's transformer
     // saturation is a big part of its reputation.
     const float drive = 1.0f + 1.5f * in;
@@ -100,8 +99,8 @@ private:
 
   float sr_ = 48000.0f;
   Altec436Controls controls_;
-  float ratio_ = 3.0f;
-  float kneeDb_ = 10.0f;
+  float ratio_ = 2.0f;
+  float kneeDb_ = 8.0f;
   Smoothed inputSmooth_;
   Smoothed outputSmooth_;
   VariMuDetector detector_;

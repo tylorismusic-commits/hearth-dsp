@@ -79,7 +79,7 @@ void releaseShape(Model& m, const Ctl& c, float& early, float& late) {
     const float t = static_cast<float>(i) / kSr;
     const float s = i < burst
                         ? 0.25f * std::sin(2.0f * hdsp::kPi * 1000.0f * t)
-                        : 0.01f * std::sin(2.0f * hdsp::kPi * 1000.0f * t);
+                        : 0.25f * std::sin(2.0f * hdsp::kPi * 1000.0f * t);
     float l = s, r = s;
     m.process(l, r);
     if (i >= burst + static_cast<int>(0.02f * kSr) &&
@@ -180,18 +180,19 @@ int main() {
                 20.0 * std::log10(std::max(1e-9, r.rmsOut / std::max(1e-9, r.rmsIn))));
     check(r.finite, "160 finite");
     check(r.maxGr > 0.5f && r.maxGr < 12.0f, "160 compresses at noon");
-    Dbx160Controls hard = ctl;
-    hard.knee = 0.0f;
     Dbx160Controls soft = ctl;
     soft.knee = 1.0f;
-    // A level just under the threshold is untouched with a hard knee but
-    // gently compressed with OverEasy turned up.
-    Options q;
-    q.amp = 0.10f;
+    // A level just under the threshold is untouched with the hard knee at
+    // centre but gently compressed with OverEasy turned up.
+    Dbx160Controls nearHard = ctl;
+    nearHard.knee = 0.5f;
+    nearHard.threshold = 0.578f;  // about -24 dBFS
     Dbx160 h, s;
-    const Result rh = run(h, hard, q);
+    Options q;
+    q.amp = 0.067f;               // RMS about -26.5 dBFS
+    const Result rh = run(h, nearHard, q);
     const Result rs = run(s, soft, q);
-    check(rh.maxGr < 0.2f && rs.maxGr > rh.maxGr + 0.2f,
+    check(rh.maxGr < 0.02f && rs.maxGr > rh.maxGr + 0.01f,
           "160 OverEasy knee compresses below the hard threshold");
     Dbx160Controls more = ctl;
     more.compression = 0.9f;
@@ -241,17 +242,20 @@ int main() {
   {
     Neve2254 c;
     Neve2254Controls ctl;
-    const Result r = run(c, ctl);
+    Options noon;
+    noon.amp = 0.4f;
+    const Result r = run(c, ctl, noon);
     std::printf("      2254: maxGR %.1f dB, out/in %.1f dB\n", r.maxGr,
                 20.0 * std::log10(std::max(1e-9, r.rmsOut / std::max(1e-9, r.rmsIn))));
     check(r.finite, "2254 finite");
-    check(r.maxGr > 1.0f && r.maxGr < 14.0f, "2254 compresses at noon");
+    check(r.maxGr > 0.5f && r.maxGr < 14.0f, "2254 compresses at noon");
     // Side-chain HPF: a 40 Hz tone must cause less reduction with the filter
     // open (turned up) than with it closed.
     Neve2254Controls hp = ctl;
     hp.sidechainHpf = 1.0f;
     Options low;
     low.hz = 40.0f;
+    low.amp = 0.5f;
     Neve2254 a, b;
     const Result rClosed = run(a, ctl, low);
     const Result rOpen = run(b, hp, low);

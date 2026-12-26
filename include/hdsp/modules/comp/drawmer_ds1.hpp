@@ -21,7 +21,7 @@ namespace hdsp::modules::comp {
 struct DrawmerDs1Controls {
   float threshold = 0.5f;  // 0..1 -> -40..0 dBFS
   float ratio = 3.0f;      // shared ladder step 0..8
-  float attack = 0.5f;     // 0..1 -> 0.2..50 ms
+  float attack = 0.5f;     // 0..1 -> 0.1..50 ms
   float release = 0.5f;    // 0..1 -> 50 ms..2 s
   float output = 0.5f;     // 0..1 -> -12..+12 dB
   bool autoRelease = false;
@@ -44,7 +44,7 @@ public:
     controls_ = c;
     thresholdDb_ = -40.0f + 40.0f * clampf(c.threshold, 0.0f, 1.0f);
     ratio_ = ratioFromStep(ratioStepFrom(c.ratio));
-    attackK_ = timeCoeff(0.2f * std::pow(250.0f, clampf(c.attack, 0.0f, 1.0f)),
+    attackK_ = timeCoeff(0.1f * std::pow(500.0f, clampf(c.attack, 0.0f, 1.0f)),
                          sr_);
     releaseMs_ = 50.0f * std::pow(40.0f, clampf(c.release, 0.0f, 1.0f));
     releaseK_ = timeCoeff(releaseMs_, sr_);

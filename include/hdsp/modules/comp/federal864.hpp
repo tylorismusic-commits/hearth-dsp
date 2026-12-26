@@ -55,9 +55,9 @@ public:
     // Bias raises the threshold and cleans the stage; low bias is the gritty,
     // early-conducting broadcast setting.
     thresholdDb_ = -24.0f + 16.0f * bias;
-    // Fast broadcast attack; release is fixed in the mid-hundreds of ms with
-    // a two-stage tail for programme.
-    detector_.set(3.0f, 220.0f, 0.55f, 2.4f);
+    // Federal AM-864U data: 10:1 limiting, fixed attack (tens of ms) and a
+    // slow fixed release around 2 s, with a two-stage tail for programme.
+    detector_.set(25.0f, 2000.0f, 0.5f, 2.2f);
     const float drive = 1.2f + 1.2f * in + 0.6f * (1.0f - bias);
     for (int ch = 0; ch < 2; ++ch) {
       stage_[ch].set(40.0f, 12000.0f, drive, 0.10f);
@@ -75,7 +75,7 @@ public:
     const float level = std::max(std::fabs(dl), std::fabs(dr));
     const float env = detector_.process(level);
     const float grDb = variMuGainReductionDb(gainToDb(std::max(env, 1.0e-9f)),
-                                             thresholdDb_, 8.0f, 6.0f);
+                                             thresholdDb_, 10.0f, 6.0f);
     const float gain = dbToGain(-grDb);
     const float out = outputSmooth_.next();
     left = stage_[0].process(xl * gain) * out;
